@@ -20,21 +20,35 @@ type OpenPort struct {
 }
 
 func GetOpenPorts() ([]OpenPort, error) {
+	return collectOpenPorts(net.ConnectionsWithContext)
+}
+
+func collectOpenPorts(
+	collect func(context.Context, string) ([]net.ConnectionStat, error),
+) ([]OpenPort, error) {
+
 	ctx, cancel := context.WithTimeout(
 		context.Background(), 10*time.Second,
 	)
 	defer cancel()
 
-	ports := make([]OpenPort, 0)
-	seen := make(map[OpenPort]bool)
-
-	result, err := net.ConnectionsWithContext(ctx, "inet")
+	result, err := collect(ctx, "inet")
 
 	if err != nil {
 		return nil, fmt.Errorf(
 			"network port collection: %w", err,
 		)
 	}
+
+	return normalizeOpenPorts(result), nil
+}
+
+func normalizeOpenPorts(
+	result []net.ConnectionStat,
+) []OpenPort {
+
+	ports := make([]OpenPort, 0)
+	seen := make(map[OpenPort]bool)
 
 	for _, port := range result {
 		var protocol string
@@ -110,5 +124,5 @@ func GetOpenPorts() ([]OpenPort, error) {
 		return ports[i].PID < ports[j].PID
 	})
 
-	return ports, nil
+	return ports
 }

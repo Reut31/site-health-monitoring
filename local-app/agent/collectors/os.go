@@ -16,6 +16,13 @@ type OSInfo struct {
 }
 
 func GetOSInfo() (OSInfo, error) {
+	return collectOSInfo(host.PlatformInformationWithContext)
+}
+
+func collectOSInfo(
+	collect func(context.Context) (string, string, string, error),
+) (OSInfo, error) {
+
 	ctx, cancel := context.WithTimeout(
 		context.Background(), 5*time.Second,
 	)
@@ -27,7 +34,7 @@ func GetOSInfo() (OSInfo, error) {
 		Version:      "Unknown",
 	}
 
-	_, _, version, err := host.PlatformInformationWithContext(ctx)
+	_, _, version, err := collect(ctx)
 
 	if err != nil {
 		return info, err

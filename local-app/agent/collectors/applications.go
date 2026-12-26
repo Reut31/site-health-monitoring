@@ -17,6 +17,30 @@ type InstalledApplication struct {
 }
 
 func GetInstalledApplications() ([]InstalledApplication, error) {
+	return collectInstalledApplications(
+		runtime.GOOS,
+		os.ReadDir,
+		exec.LookPath,
+		runApplicationCommand,
+	)
+}
+
+func runApplicationCommand(
+	ctx context.Context,
+	name string,
+	args ...string,
+) ([]byte, error) {
+
+	return exec.CommandContext(ctx, name, args...).Output()
+}
+
+func collectInstalledApplications(
+	goos string,
+	readDir func(string) ([]os.DirEntry, error),
+	lookPath func(string) (string, error),
+	run func(context.Context, string, ...string) ([]byte, error),
+) ([]InstalledApplication, error) {
+
 	names := make([]string, 0)
 
 	ctx, cancel := context.WithTimeout(
@@ -24,10 +48,10 @@ func GetInstalledApplications() ([]InstalledApplication, error) {
 	)
 	defer cancel()
 
-	switch runtime.GOOS {
+	switch goos {
 
 	case "darwin":
-		result, err := os.ReadDir("/Applications")
+		result, err := readDir("/Applications")
 
 		if err != nil {
 			return nil, err
@@ -36,6 +60,7 @@ func GetInstalledApplications() ([]InstalledApplication, error) {
 		for _, application := range result {
 			if application.IsDir() &&
 				strings.HasSuffix(application.Name(), ".app") {
+
 				names = append(names, application.Name())
 			}
 		}
@@ -66,7 +91,7 @@ $names = @(foreach ($path in $paths) {
 ConvertTo-Json -InputObject $names -Compress
 `
 
-		cmd := exec.CommandContext(
+		result, err := run(
 			ctx,
 			"powershell.exe",
 			"-NoProfile",
@@ -74,8 +99,6 @@ ConvertTo-Json -InputObject $names -Compress
 			"-Command",
 			script,
 		)
-
-		result, err := cmd.Output()
 
 		if err != nil {
 			return nil, fmt.Errorf(
@@ -91,16 +114,14 @@ ConvertTo-Json -InputObject $names -Compress
 
 	case "linux":
 
-		if path, err := exec.LookPath("dpkg-query"); err == nil {
+		if path, err := lookPath("dpkg-query"); err == nil {
 
-			cmd := exec.CommandContext(
+			result, err := run(
 				ctx,
 				path,
 				"-W",
 				`-f=${db:Status-Status}\t${binary:Package}\n`,
 			)
-
-			result, err := cmd.Output()
 
 			if err != nil {
 				return nil, fmt.Errorf("dpkg-query: %w", err)
@@ -114,17 +135,15 @@ ConvertTo-Json -InputObject $names -Compress
 				}
 			}
 
-		} else if path, err := exec.LookPath("rpm"); err == nil {
+		} else if path, err := lookPath("rpm"); err == nil {
 
-			cmd := exec.CommandContext(
+			result, err := run(
 				ctx,
 				path,
 				"-qa",
 				"--queryformat",
 				`%{NAME}\n`,
 			)
-
-			result, err := cmd.Output()
 
 			if err != nil {
 				return nil, fmt.Errorf("rpm: %w", err)
@@ -141,11 +160,17 @@ ConvertTo-Json -InputObject $names -Compress
 	default:
 		return nil, fmt.Errorf(
 			"installed application collection unsupported on %s",
-			runtime.GOOS,
+			goos,
 		)
 	}
 
-	// Remove duplicates and empty names
+	return normalizeInstalledApplications(names), nil
+}
+
+func normalizeInstalledApplications(
+	names []string,
+) []InstalledApplication {
+
 	applications := make([]InstalledApplication, 0)
 	seen := make(map[string]bool)
 
@@ -164,10 +189,9 @@ ConvertTo-Json -InputObject $names -Compress
 		)
 	}
 
-	// Sort applications by name
 	sort.Slice(applications, func(i, j int) bool {
 		return applications[i].Name < applications[j].Name
 	})
 
-	return applications, nil
+	return applications
 }

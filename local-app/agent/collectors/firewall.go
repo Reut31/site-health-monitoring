@@ -14,6 +14,28 @@ type FirewallInfo struct {
 }
 
 func GetFirewallInfo() (FirewallInfo, error) {
+	return collectFirewallInfo(
+		runtime.GOOS,
+		exec.LookPath,
+		runFirewallCommand,
+	)
+}
+
+func runFirewallCommand(
+	ctx context.Context,
+	name string,
+	args ...string,
+) ([]byte, error) {
+
+	return exec.CommandContext(ctx, name, args...).Output()
+}
+
+func collectFirewallInfo(
+	goos string,
+	lookPath func(string) (string, error),
+	run func(context.Context, string, ...string) ([]byte, error),
+) (FirewallInfo, error) {
+
 	var fireWall FirewallInfo
 
 	ctx, cancel := context.WithTimeout(
@@ -21,16 +43,14 @@ func GetFirewallInfo() (FirewallInfo, error) {
 	)
 	defer cancel()
 
-	switch runtime.GOOS {
+	switch goos {
 
 	case "darwin":
-		cmd := exec.CommandContext(
+		result, err := run(
 			ctx,
 			"/usr/libexec/ApplicationFirewall/socketfilterfw",
 			"--getglobalstate",
 		)
-
-		result, err := cmd.Output()
 
 		if err != nil {
 			fireWall.Status = "Unavailable"
@@ -48,7 +68,7 @@ func GetFirewallInfo() (FirewallInfo, error) {
 		}
 
 	case "windows":
-		cmd := exec.CommandContext(
+		result, err := run(
 			ctx,
 			"powershell.exe",
 			"-NoProfile",
@@ -56,8 +76,6 @@ func GetFirewallInfo() (FirewallInfo, error) {
 			"-Command",
 			"Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Select-Object -ExpandProperty Enabled",
 		)
-
-		result, err := cmd.Output()
 
 		if err != nil {
 			fireWall.Status = "Unavailable"
@@ -95,13 +113,11 @@ func GetFirewallInfo() (FirewallInfo, error) {
 		var collectionErr error
 
 		// Check UFW
-		if _, err := exec.LookPath("ufw"); err == nil {
+		if _, err := lookPath("ufw"); err == nil {
 
-			cmd := exec.CommandContext(
+			result, err := run(
 				ctx, "ufw", "status",
 			)
-
-			result, err := cmd.Output()
 
 			if err != nil {
 				collectionErr = err
@@ -118,21 +134,25 @@ func GetFirewallInfo() (FirewallInfo, error) {
 		}
 
 		// Check firewalld
-		if _, err := exec.LookPath("firewall-cmd"); err == nil {
+		if _, err := lookPath("firewall-cmd"); err == nil {
 
-			cmd := exec.CommandContext(
+			result, err := run(
 				ctx, "firewall-cmd", "--state",
 			)
 
-			result, err := cmd.Output()
-
 			if err != nil {
-				exitErr, ok := err.(*exec.ExitError)
+				var exitErr interface {
+					ExitCode() int
+				}
 
-				if ok && exitErr.ExitCode() == 252 {
+				if errors.As(err, &exitErr) &&
+					exitErr.ExitCode() == 252 {
+
 					fireWall.Status = "Unknown"
 				} else {
-					collectionErr = errors.Join(collectionErr, err)
+					collectionErr = errors.Join(
+						collectionErr, err,
+					)
 				}
 			} else {
 				info := strings.TrimSpace(string(result))

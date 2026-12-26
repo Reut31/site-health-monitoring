@@ -19,22 +19,73 @@ type FailedLoginInfo struct {
 	TimeRange string
 }
 
+type loginCommandRunner func(
+	context.Context,
+	bool,
+	string,
+	...string,
+) ([]byte, []byte, error)
+
 func GetFailedLoginInfo() (FailedLoginInfo, error) {
+	return collectFailedLoginInfo(
+		runtime.GOOS,
+		exec.LookPath,
+		runFailedLoginCommand,
+	)
+}
+
+func runFailedLoginCommand(
+	ctx context.Context,
+	journalMode bool,
+	name string,
+	args ...string,
+) ([]byte, []byte, error) {
+
+	cmd := exec.CommandContext(ctx, name, args...)
+
+	if !journalMode {
+		result, err := cmd.Output()
+		return result, nil, err
+	}
+
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	result, err := cmd.Output()
+
+	return result, stderr.Bytes(), err
+}
+
+func collectFailedLoginInfo(
+	goos string,
+	lookPath func(string) (string, error),
+	run loginCommandRunner,
+) (FailedLoginInfo, error) {
+
 	loginInfo := FailedLoginInfo{
 		Status:    "Unavailable",
 		TimeRange: "24h",
 	}
 
+	timeout := 30 * time.Second
+
+	if goos == "darwin" {
+		timeout = 120 * time.Second
+	}
+
 	ctx, cancel := context.WithTimeout(
-		context.Background(), 30*time.Second,
+		context.Background(), timeout,
 	)
 	defer cancel()
 
-	switch runtime.GOOS {
+	switch goos {
 
 	case "darwin":
-		cmd := exec.CommandContext(
+		result, _, err := run(
 			ctx,
+			false,
 			"log",
 			"show",
 			"--last", "24h",
@@ -42,8 +93,6 @@ func GetFailedLoginInfo() (FailedLoginInfo, error) {
 			"--style", "compact",
 			"--predicate", `eventMessage CONTAINS[c] "Authentication failed"`,
 		)
-
-		result, err := cmd.Output()
 
 		if err != nil {
 			return loginInfo, err
@@ -75,16 +124,15 @@ try {
 }
 `
 
-		cmd := exec.CommandContext(
+		result, _, err := run(
 			ctx,
+			false,
 			"powershell.exe",
 			"-NoProfile",
 			"-NonInteractive",
 			"-Command",
 			script,
 		)
-
-		result, err := cmd.Output()
 
 		if err != nil {
 			return loginInfo, fmt.Errorf(
@@ -105,7 +153,7 @@ try {
 		loginInfo.Count = count
 
 	case "linux":
-		path, err := exec.LookPath("journalctl")
+		path, err := lookPath("journalctl")
 
 		if err != nil {
 			return loginInfo, fmt.Errorf(
@@ -115,7 +163,7 @@ try {
 
 		// Check journal accessibility
 		probe, err := readLoginJournal(
-			ctx, path, "--lines=1",
+			ctx, path, run, "--lines=1",
 		)
 
 		if err != nil {
@@ -134,6 +182,7 @@ try {
 		result, err := readLoginJournal(
 			ctx,
 			path,
+			run,
 			"SYSLOG_FACILITY=4",
 			"SYSLOG_FACILITY=10",
 		)
@@ -162,6 +211,7 @@ try {
 func readLoginJournal(
 	ctx context.Context,
 	path string,
+	run loginCommandRunner,
 	extra ...string,
 ) ([]byte, error) {
 
@@ -174,13 +224,9 @@ func readLoginJournal(
 
 	args = append(args, extra...)
 
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	result, err := cmd.Output()
+	result, stderr, err := run(
+		ctx, true, path, args...,
+	)
 
 	if err != nil {
 		return nil, fmt.Errorf(
@@ -188,7 +234,7 @@ func readLoginJournal(
 		)
 	}
 
-	if strings.TrimSpace(stderr.String()) != "" {
+	if strings.TrimSpace(string(stderr)) != "" {
 		return nil, fmt.Errorf(
 			"journalctl reported warnings; log coverage cannot be verified",
 		)

@@ -16,17 +16,10 @@ type MemoryInfo struct {
 }
 
 func GetMemoryInfo() (MemoryInfo, error) {
-	ctx, cancel := context.WithTimeout(
-		context.Background(), 5*time.Second,
-	)
-	defer cancel()
+	return collectMemoryInfo(mem.VirtualMemoryWithContext)
+}
 
-	vm, err := mem.VirtualMemoryWithContext(ctx)
-
-	if err != nil {
-		return MemoryInfo{}, err
-	}
-
+func validateMemoryInfo(vm *mem.VirtualMemoryStat) (MemoryInfo, error) {
 	if vm == nil {
 		return MemoryInfo{}, fmt.Errorf(
 			"no memory information received",
@@ -61,4 +54,17 @@ func GetMemoryInfo() (MemoryInfo, error) {
 		Used:        vm.Used,
 		UsedPercent: vm.UsedPercent,
 	}, nil
+}
+func collectMemoryInfo(collect func(context.Context) (*mem.VirtualMemoryStat, error)) (MemoryInfo, error) {
+	ctx, cancel := context.WithTimeout(
+		context.Background(), 5*time.Second,
+	)
+	defer cancel()
+
+	vm, err := collect(ctx)
+	if err != nil {
+		return MemoryInfo{}, err
+	}
+
+	return validateMemoryInfo(vm)
 }

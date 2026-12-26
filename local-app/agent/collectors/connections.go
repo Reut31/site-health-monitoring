@@ -23,21 +23,35 @@ type ActiveConnection struct {
 }
 
 func GetActiveConnections() ([]ActiveConnection, error) {
+	return collectActiveConnections(net.ConnectionsWithContext)
+}
+
+func collectActiveConnections(
+	collect func(context.Context, string) ([]net.ConnectionStat, error),
+) ([]ActiveConnection, error) {
+
 	ctx, cancel := context.WithTimeout(
 		context.Background(), 10*time.Second,
 	)
 	defer cancel()
 
-	activeConnections := make([]ActiveConnection, 0)
-	seen := make(map[ActiveConnection]bool)
-
-	result, err := net.ConnectionsWithContext(ctx, "tcp")
+	result, err := collect(ctx, "tcp")
 
 	if err != nil {
 		return nil, fmt.Errorf(
 			"active connection collection: %w", err,
 		)
 	}
+
+	return normalizeActiveConnections(result), nil
+}
+
+func normalizeActiveConnections(
+	result []net.ConnectionStat,
+) []ActiveConnection {
+
+	activeConnections := make([]ActiveConnection, 0)
+	seen := make(map[ActiveConnection]bool)
 
 	for _, connection := range result {
 
@@ -80,7 +94,7 @@ func GetActiveConnections() ([]ActiveConnection, error) {
 			Family:     family,
 		}
 
-		// Validate IP addresses are present
+		// Validate IP addresses
 		if newConnection.LocalIP == "" ||
 			newConnection.RemoteIP == "" {
 
@@ -128,5 +142,5 @@ func GetActiveConnections() ([]ActiveConnection, error) {
 		return a.RemotePort < b.RemotePort
 	})
 
-	return activeConnections, nil
+	return activeConnections
 }

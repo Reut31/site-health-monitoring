@@ -16,6 +16,28 @@ type AntivirusInfo struct {
 }
 
 func GetAntivirusInfo() (AntivirusInfo, error) {
+	return collectAntivirusInfo(
+		runtime.GOOS,
+		exec.LookPath,
+		runAntivirusCommand,
+	)
+}
+
+func runAntivirusCommand(
+	ctx context.Context,
+	name string,
+	args ...string,
+) ([]byte, error) {
+
+	return exec.CommandContext(ctx, name, args...).Output()
+}
+
+func collectAntivirusInfo(
+	goos string,
+	lookPath func(string) (string, error),
+	run func(context.Context, string, ...string) ([]byte, error),
+) (AntivirusInfo, error) {
+
 	antivirus := AntivirusInfo{
 		Name:   "Unknown",
 		Status: "Unknown",
@@ -26,16 +48,14 @@ func GetAntivirusInfo() (AntivirusInfo, error) {
 	)
 	defer cancel()
 
-	switch runtime.GOOS {
+	switch goos {
 
 	case "darwin":
-		cmd := exec.CommandContext(
+		result, err := run(
 			ctx,
 			"pkgutil",
 			"--pkgs",
 		)
-
-		result, err := cmd.Output()
 
 		if err != nil {
 			antivirus.Status = "Unavailable"
@@ -63,10 +83,7 @@ try {
 }
 
 try {
-    $products = @(Get-CimInstance ` + "`" + `
-        -Namespace root/SecurityCenter2 ` + "`" + `
-        -ClassName AntivirusProduct ` + "`" + `
-        -ErrorAction Stop)
+    $products = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct -ErrorAction Stop)
 
     $names = @($products | ForEach-Object {
         $_.displayName
@@ -115,7 +132,7 @@ if ($defender -and
 ConvertTo-Json -InputObject $result -Compress
 `
 
-		cmd := exec.CommandContext(
+		result, err := run(
 			ctx,
 			"powershell.exe",
 			"-NoProfile",
@@ -124,8 +141,6 @@ ConvertTo-Json -InputObject $result -Compress
 			script,
 		)
 
-		result, err := cmd.Output()
-
 		if err != nil {
 			antivirus.Status = "Unavailable"
 			return antivirus, fmt.Errorf(
@@ -133,28 +148,54 @@ ConvertTo-Json -InputObject $result -Compress
 			)
 		}
 
-		if err := json.Unmarshal(result, &antivirus); err != nil {
+		var info AntivirusInfo
+
+		if err := json.Unmarshal(result, &info); err != nil {
 			antivirus.Status = "Unavailable"
 			return antivirus, fmt.Errorf(
 				"Windows antivirus parsing: %w", err,
 			)
 		}
 
+		info.Name = strings.TrimSpace(info.Name)
+		info.Status = strings.TrimSpace(info.Status)
+
+		if info.Name == "" {
+			antivirus.Status = "Unavailable"
+			return antivirus, fmt.Errorf(
+				"Windows antivirus parsing: empty name",
+			)
+		}
+
+		switch info.Status {
+		case "Enabled",
+			"Disabled",
+			"PartiallyEnabled",
+			"Unknown":
+
+			antivirus = info
+
+		default:
+			antivirus.Status = "Unavailable"
+			return antivirus, fmt.Errorf(
+				"Windows antivirus parsing: invalid status %q",
+				info.Status,
+			)
+		}
+
 	case "linux":
 
-		if path, err := exec.LookPath("mdatp"); err == nil {
+		if path, err := lookPath("mdatp"); err == nil {
 
 			antivirus.Name = "Microsoft Defender for Endpoint"
 
-			cmd := exec.CommandContext(
+			result, err := run(
 				ctx,
 				path,
 				"health",
 				"--field",
 				"real_time_protection_enabled",
 			)
-
-			result, err := cmd.Output()
 
 			if err != nil {
 				antivirus.Status = "Unavailable"
@@ -171,17 +212,17 @@ ConvertTo-Json -InputObject $result -Compress
 				antivirus.Status = "PartiallyEnabled"
 			}
 
-		} else if _, err := exec.LookPath("clamscan"); err == nil {
+		} else if _, err := lookPath("clamscan"); err == nil {
 
 			antivirus.Name = "ClamAV"
 			antivirus.Status = "Unknown"
 
-		} else if _, err := exec.LookPath("clamd"); err == nil {
+		} else if _, err := lookPath("clamd"); err == nil {
 
 			antivirus.Name = "ClamAV"
 			antivirus.Status = "Unknown"
 
-		} else if _, err := exec.LookPath("clamonacc"); err == nil {
+		} else if _, err := lookPath("clamonacc"); err == nil {
 
 			antivirus.Name = "ClamAV"
 			antivirus.Status = "Unknown"

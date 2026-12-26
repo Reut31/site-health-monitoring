@@ -19,23 +19,42 @@ type LoggedInUser struct {
 }
 
 func GetLoggedInUsers() ([]LoggedInUser, error) {
+	return collectLoggedInUsers(
+		runtime.GOOS,
+		host.UsersWithContext,
+		getWindowsLoggedInUsers,
+	)
+}
+
+func collectLoggedInUsers(
+	goos string,
+	collect func(context.Context) ([]host.UserStat, error),
+	windowsFallback func(context.Context) ([]LoggedInUser, error),
+) ([]LoggedInUser, error) {
+
 	ctx, cancel := context.WithTimeout(
 		context.Background(), 10*time.Second,
 	)
 	defer cancel()
 
-	users := make([]LoggedInUser, 0)
-
-	result, err := host.UsersWithContext(ctx)
+	result, err := collect(ctx)
 
 	if err != nil {
-		if runtime.GOOS == "windows" {
-			return getWindowsLoggedInUsers(ctx)
+		if goos == "windows" {
+			return windowsFallback(ctx)
 		}
 
 		return nil, err
 	}
 
+	return normalizeLoggedInUsers(result), nil
+}
+
+func normalizeLoggedInUsers(
+	result []host.UserStat,
+) []LoggedInUser {
+
+	users := make([]LoggedInUser, 0)
 	seen := make(map[LoggedInUser]bool)
 
 	for _, user := range result {
@@ -57,14 +76,12 @@ func GetLoggedInUsers() ([]LoggedInUser, error) {
 		users = append(users, newUser)
 	}
 
-	return users, nil
+	return users
 }
 
 func getWindowsLoggedInUsers(
 	ctx context.Context,
 ) ([]LoggedInUser, error) {
-
-	users := make([]LoggedInUser, 0)
 
 	script := `
 $ErrorActionPreference = 'Stop'
@@ -84,7 +101,16 @@ ConvertTo-Json -InputObject ([string]$user) -Compress
 		script,
 	)
 
-	result, err := cmd.Output()
+	return collectWindowsLoggedInUsers(cmd.Output)
+}
+
+func collectWindowsLoggedInUsers(
+	run func() ([]byte, error),
+) ([]LoggedInUser, error) {
+
+	users := make([]LoggedInUser, 0)
+
+	result, err := run()
 
 	if err != nil {
 		return nil, fmt.Errorf(

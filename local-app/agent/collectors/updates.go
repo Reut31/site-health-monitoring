@@ -17,7 +17,45 @@ type SecurityUpdateInfo struct {
 	Scope          string
 }
 
+type updateCommandOptions struct {
+	combinedOutput bool
+	forceCLocale   bool
+}
+
 func GetSecurityUpdateInfo() (SecurityUpdateInfo, error) {
+	return collectSecurityUpdateInfo(
+		runtime.GOOS,
+		exec.LookPath,
+		runUpdateCommand,
+	)
+}
+
+func runUpdateCommand(
+	ctx context.Context,
+	options updateCommandOptions,
+	name string,
+	args ...string,
+) ([]byte, error) {
+
+	cmd := exec.CommandContext(ctx, name, args...)
+
+	if options.forceCLocale {
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+	}
+
+	if options.combinedOutput {
+		return cmd.CombinedOutput()
+	}
+
+	return cmd.Output()
+}
+
+func collectSecurityUpdateInfo(
+	goos string,
+	lookPath func(string) (string, error),
+	run func(context.Context, updateCommandOptions, string, ...string) ([]byte, error),
+) (SecurityUpdateInfo, error) {
+
 	updateInfo := SecurityUpdateInfo{
 		Status: "Unavailable",
 		Scope:  "Unknown",
@@ -28,18 +66,19 @@ func GetSecurityUpdateInfo() (SecurityUpdateInfo, error) {
 	)
 	defer cancel()
 
-	switch runtime.GOOS {
+	switch goos {
 
 	case "darwin":
 		updateInfo.Scope = "GeneralUpdates"
 
-		cmd := exec.CommandContext(
+		result, err := run(
 			ctx,
+			updateCommandOptions{
+				combinedOutput: true,
+			},
 			"softwareupdate",
 			"--list",
 		)
-
-		result, err := cmd.CombinedOutput()
 
 		if err != nil {
 			return updateInfo, err
@@ -83,16 +122,15 @@ if ($result.ResultCode -ne 2) {
 $result.Updates.Count
 `
 
-		cmd := exec.CommandContext(
+		result, err := run(
 			ctx,
+			updateCommandOptions{},
 			"powershell.exe",
 			"-NoProfile",
 			"-NonInteractive",
 			"-Command",
 			script,
 		)
-
-		result, err := cmd.Output()
 
 		if err != nil {
 			return updateInfo, fmt.Errorf(
@@ -114,16 +152,20 @@ $result.Updates.Count
 
 	case "linux":
 
-		if path, err := exec.LookPath(
+		if path, err := lookPath(
 			"/usr/lib/update-notifier/apt-check",
 		); err == nil {
 
 			updateInfo.Scope = "SecurityUpdates"
 
-			cmd := exec.CommandContext(ctx, path)
-			cmd.Env = append(os.Environ(), "LC_ALL=C")
-
-			result, err := cmd.CombinedOutput()
+			result, err := run(
+				ctx,
+				updateCommandOptions{
+					combinedOutput: true,
+					forceCLocale:   true,
+				},
+				path,
+			)
 
 			if err != nil {
 				return updateInfo, err
@@ -149,32 +191,31 @@ $result.Updates.Count
 
 			updateInfo.AvailableCount = security
 
-		} else if path, err := exec.LookPath("dnf5"); err == nil {
+		} else if path, err := lookPath("dnf5"); err == nil {
 
 			return collectDNFSecurityUpdates(
-				ctx, path, updateInfo,
+				ctx, path, updateInfo, run,
 			)
 
-		} else if path, err := exec.LookPath("dnf"); err == nil {
+		} else if path, err := lookPath("dnf"); err == nil {
 
 			return collectDNFSecurityUpdates(
-				ctx, path, updateInfo,
+				ctx, path, updateInfo, run,
 			)
 
-		} else if path, err := exec.LookPath("apt"); err == nil {
+		} else if path, err := lookPath("apt"); err == nil {
 
 			updateInfo.Scope = "GeneralUpdates"
 
-			cmd := exec.CommandContext(
+			result, err := run(
 				ctx,
+				updateCommandOptions{
+					forceCLocale: true,
+				},
 				path,
 				"list",
 				"--upgradable",
 			)
-
-			cmd.Env = append(os.Environ(), "LC_ALL=C")
-
-			result, err := cmd.Output()
 
 			if err != nil {
 				return updateInfo, err
@@ -221,12 +262,16 @@ func collectDNFSecurityUpdates(
 	ctx context.Context,
 	path string,
 	updateInfo SecurityUpdateInfo,
+	run func(context.Context, updateCommandOptions, string, ...string) ([]byte, error),
 ) (SecurityUpdateInfo, error) {
 
 	updateInfo.Scope = "SecurityUpdates"
 
-	cmd := exec.CommandContext(
+	result, err := run(
 		ctx,
+		updateCommandOptions{
+			forceCLocale: true,
+		},
 		path,
 		"-q",
 		"repoquery",
@@ -235,10 +280,6 @@ func collectDNFSecurityUpdates(
 		"--queryformat",
 		`PACKAGE:%{name}.%{arch}\n`,
 	)
-
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
-
-	result, err := cmd.Output()
 
 	if err != nil {
 		return updateInfo, err
